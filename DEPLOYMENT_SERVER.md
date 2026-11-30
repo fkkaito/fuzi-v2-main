@@ -2,13 +2,36 @@
 
 Windows、Linux、またはNAS上にNode.jsが不要なDockerホストを用意します。
 
+## 認証・閲覧権限の初期設定
+
+このアプリは認証設定なしでは起動しません。`.env.example`を`.env`へコピーし、次を設定してください。`.env`には秘密情報と権限設定が入るため、Gitへ登録・共有しないでください。
+
+1. `node scripts\hash-password.mjs`を実行し、管理者と職員それぞれのパスワードハッシュを作成します（ASCII文字で12文字以上）。
+2. `AUTH_SESSION_SECRET`に、`node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"`で生成した値を設定します。
+3. `AUTH_USERS_JSON`にアカウントを設定します。例:
+
+```json
+[
+  {"username":"admin","passwordHash":"scrypt$<salt>$<hash>","role":"admin","documentIds":["*"],"departments":[],"categories":[]},
+  {"username":"staff-a","passwordHash":"scrypt$<salt>$<hash>","role":"staff","documentIds":["文書ID"],"departments":["保健室"],"categories":["保健・安全"]}
+]
+```
+
+`.env`には`AUTH_USERS_JSON='[{"username":"admin","passwordHash":"scrypt$実際のsalt$実際のhash","role":"admin","documentIds":["*"],"departments":[],"categories":[]},{"username":"staff-a","passwordHash":"scrypt$実際のsalt$実際のhash","role":"staff","documentIds":["文書ID"],"departments":["保健室"],"categories":["保健・安全"]}]'`のように1行で設定します。各パスワードハッシュの値は、生成スクリプトが表示した完全な値へ置き換えてください。
+
+`staff`の閲覧権限は`documentIds`、`departments`、`categories`のいずれかに一致する文書の集合（OR）です。空のリストだけなら文書は閲覧できません。値は文書データと完全一致させ、必要最小限にしてください。`*`を使えるのは`admin`だけです。管理者は全書類と設定機能にアクセスできます。通常職員は許可された書類の閲覧・検索・AI質問のみ可能です。権限変更・アカウント追加は`.env`を更新してコンテナを再起動してください。
+
+`AUTH_COOKIE_SECURE=true`のため、**HTTPSを終端するリバースプロキシ経由でのみ公開**してください。アプリのポート3000はホストのループバックにのみバインドされます。TLSなしで公開する場合はログイン情報が保護されません。学校のLAN内でもHTTPでの運用は避けてください。
+
 ## 起動
 
-```sh
+```powershell
+Copy-Item .env.example .env
+# Edit .env and set AUTH_SESSION_SECRET and AUTH_USERS_JSON before starting.
 docker compose up -d --build
 ```
 
-ブラウザで `http://サーバーIP:3000` を開きます。
+HTTPSリバースプロキシのURL（例: `https://school.example.jp`）をブラウザで開きます。
 
 ## Ollamaの外部公開
 

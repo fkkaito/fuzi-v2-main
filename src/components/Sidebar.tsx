@@ -24,6 +24,7 @@ interface SidebarProps {
   onCloseMobile: () => void;
   showTrashCorner: boolean;
   deletedCount: number;
+  canManage: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -36,6 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   showTrashCorner,
   deletedCount,
+  canManage,
 }) => {
   const primaryNav: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     {
@@ -113,7 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             書類業務
           </div>
           <nav className="space-y-1" aria-label="メインナビゲーション">
-            {primaryNav.map((item) => {
+            {primaryNav.filter((item) => canManage || item.id !== 'upload').map((item) => {
               const active = currentTab === item.id;
               return (
                 <button
@@ -143,7 +145,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             検証・システム情報
           </div>
           <nav className="space-y-1" aria-label="検証および仕様ナビゲーション">
-            {toolNav.map((item) => {
+            {toolNav.filter((item) => canManage || item.id !== 'pii').map((item) => {
               const active = currentTab === item.id;
               return (
                 <button
@@ -177,7 +179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="truncate">AI対話アシスタント</span>
             </button>
 
-            {showTrashCorner && (
+            {canManage && showTrashCorner && (
               <button
                 type="button"
                 onClick={() => handleSelectTab('trash')}
@@ -206,6 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Sidebar Footer: Server Diagnostics */}
+      {canManage && (
       <div className="p-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
         <button
           type="button"
@@ -226,6 +229,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
         </button>
       </div>
+      )}
     </div>
   );
 

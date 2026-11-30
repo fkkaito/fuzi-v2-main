@@ -14,6 +14,181 @@ const port = Number(process.env.PORT) || 3000;
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+type AccountRole = 'admin' | 'staff';
+
+interface AuthUser {
+  username: string;
+  role: AccountRole;
+  documentIds: string[];
+  departments: string[];
+  categories: string[];
+}
+
+interface AccountConfig extends AuthUser {
+  passwordHash: string;
+}
+
+interface AuthenticatedRequest extends express.Request {
+  authUser?: AuthUser;
+}
+
+const SESSION_SECRET = process.env.AUTH_SESSION_SECRET || '';
+const SESSION_COOKIE_NAME = 'school_session';
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const SESSION_COOKIE_SECURE = process.env.NODE_ENV === 'production' ||
+  (process.env.AUTH_COOKIE_SECURE || 'false').toLowerCase() !== 'false';
+const sessions = new Map<string, { user: AuthUser; expiresAt: number }>();
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function parseStringList(value: unknown, field: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || !entry.trim())) {
+    throw new Error(`AUTH_USERS_JSON ${field} must be an array of non-empty strings`);
+  }
+  return [...new Set(value.map((entry) => (entry as string).trim()))];
+}
+
+function loadAccountConfig(): Map<string, AccountConfig> {
+  if (SESSION_SECRET.length < 32) {
+    throw new Error('AUTH_SESSION_SECRET must contain at least 32 characters');
+  }
+
+  const rawAccounts = process.env.AUTH_USERS_JSON;
+  if (!rawAccounts) {
+    throw new Error('AUTH_USERS_JSON must define at least one administrator account');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawAccounts);
+  } catch {
+    throw new Error('AUTH_USERS_JSON must be valid JSON');
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('AUTH_USERS_JSON must be a non-empty JSON array');
+  }
+
+  const accounts = new Map<string, AccountConfig>();
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error('Each AUTH_USERS_JSON entry must be an object');
+    }
+
+    const account = entry as Record<string, unknown>;
+    const username = typeof account.username === 'string' ? account.username.trim() : '';
+    const passwordHash = typeof account.passwordHash === 'string' ? account.passwordHash : '';
+    const role = account.role;
+    const hashParts = passwordHash.split('$');
+    if (
+      !username ||
+      username.length > 100 ||
+      (role !== 'admin' && role !== 'staff') ||
+      hashParts.length !== 3 ||
+      hashParts[0] !== 'scrypt' ||
+      !/^[a-f0-9]{32}$/i.test(hashParts[1]) ||
+      !/^[a-f0-9]{128}$/i.test(hashParts[2])
+    ) {
+      throw new Error(`Invalid account configuration for "${username || 'unknown'}"`);
+    }
+    if (accounts.has(username)) {
+      throw new Error(`Duplicate username in AUTH_USERS_JSON: "${username}"`);
+    }
+
+    const documentIds = parseStringList(account.documentIds, 'documentIds');
+    const departments = parseStringList(account.departments, 'departments');
+    const categories = parseStringList(account.categories, 'categories');
+    if (role === 'staff' && documentIds.includes('*')) {
+      throw new Error(`Staff account "${username}" cannot use "*" document access`);
+    }
+
+    accounts.set(username, { username, passwordHash, role, documentIds, departments, categories });
+  }
+  if (![...accounts.values()].some((account) => account.role === 'admin')) {
+    throw new Error('AUTH_USERS_JSON must include at least one administrator account');
+  }
+  return accounts;
+}
+
+const accountConfig = loadAccountConfig();
+
+function parseSessionCookie(cookieHeader = ''): string | undefined {
+  const cookie = cookieHeader.split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(`${SESSION_COOKIE_NAME}=`));
+  if (!cookie) return undefined;
+  try {
+    return decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1));
+  } catch {
+    return undefined;
+  }
+}
+
+function getSessionKey(token: string | undefined): string | undefined {
+  if (!token) return undefined;
+  const [sessionId, signature, extra] = token.split('.');
+  if (!sessionId || !signature || extra !== undefined) return undefined;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(sessionId).digest();
+  const provided = Buffer.from(signature, 'base64url');
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) return undefined;
+  return crypto.createHash('sha256').update(sessionId).digest('hex');
+}
+
+function createSessionToken(): string {
+  const sessionId = crypto.randomBytes(32).toString('base64url');
+  const signature = crypto.createHmac('sha256', SESSION_SECRET).update(sessionId).digest('base64url');
+  return `${sessionId}.${signature}`;
+}
+
+function sessionCookie(value: string, maxAgeSeconds: number): string {
+  return [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAgeSeconds}`,
+    ...(SESSION_COOKIE_SECURE ? ['Secure'] : []),
+  ].join('; ');
+}
+
+function passwordMatches(password: string, passwordHash: string): boolean {
+  const [, saltHex, expectedHex] = passwordHash.split('$');
+  const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), 64, {
+    N: 32768,
+    r: 8,
+    p: 1,
+    maxmem: 64 * 1024 * 1024,
+  });
+  const expected = Buffer.from(expectedHex, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+function isAllowedOrigin(req: express.Request): boolean {
+  const origin = req.get('origin');
+  if (!origin) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    return parsedOrigin.host === req.get('host') &&
+      (!SESSION_COOKIE_SECURE || parsedOrigin.protocol === 'https:');
+  } catch {
+    return false;
+  }
+}
+
+function canReadDocument(user: AuthUser, doc: SchoolDoc): boolean {
+  return user.role === 'admin' ||
+    user.documentIds.includes(doc.id) ||
+    user.departments.includes(doc.department) ||
+    user.categories.includes(doc.category);
+}
+
+function requireDocumentAccess(req: express.Request, res: express.Response, doc: SchoolDoc | undefined): doc is SchoolDoc {
+  const user = (req as AuthenticatedRequest).authUser;
+  if (!doc || !user || !canReadDocument(user, doc)) {
+    res.status(404).json({ error: '書類が見つかりません' });
+    return false;
+  }
+  return true;
+}
+
 // ============================================================================
 // Local Ollama (Gemma 4 12B) Engine — External Cloud AI Calls Blocked
 // ============================================================================
@@ -1000,6 +1175,107 @@ rescheduleAutoBackup();
 
 // API Routes
 
+app.post('/api/auth/login', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!isAllowedOrigin(req)) {
+    return res.status(403).json({ error: 'ログイン要求の送信元が不正です' });
+  }
+
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const account = accountConfig.get(username);
+  const ip = req.socket.remoteAddress || 'unknown';
+  const attemptKey = `${ip}:${account ? username : '<unknown>'}`;
+  const now = Date.now();
+  const previousAttempt = loginAttempts.get(attemptKey);
+  const attempt = previousAttempt && previousAttempt.resetAt > now
+    ? previousAttempt
+    : { count: 0, resetAt: now + 15 * 60 * 1000 };
+  if (attempt.count >= 5) {
+    loginAttempts.set(attemptKey, attempt);
+    return res.status(429).json({ error: 'ログイン試行回数の上限に達しました。15分後に再試行してください' });
+  }
+
+  const validPassword = password.length <= 1024 && (
+    account
+      ? passwordMatches(password, account.passwordHash)
+      : passwordMatches(password, 'scrypt$00000000000000000000000000000000$' + '0'.repeat(128))
+  );
+  if (!account || !validPassword) {
+    attempt.count += 1;
+    loginAttempts.set(attemptKey, attempt);
+    return res.status(401).json({ error: 'ユーザー名またはパスワードが正しくありません' });
+  }
+
+  loginAttempts.delete(attemptKey);
+  const token = createSessionToken();
+  const sessionKey = getSessionKey(token)!;
+  const user: AuthUser = {
+    username: account.username,
+    role: account.role,
+    documentIds: account.documentIds,
+    departments: account.departments,
+    categories: account.categories,
+  };
+  sessions.set(sessionKey, { user, expiresAt: now + SESSION_TTL_MS });
+  res.setHeader('Set-Cookie', sessionCookie(token, SESSION_TTL_MS / 1000));
+  res.json({ user: { username: user.username, role: user.role } });
+});
+
+app.get('/api/auth/session', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const token = parseSessionCookie(req.headers.cookie);
+  const key = getSessionKey(token) || '';
+  const session = key ? sessions.get(key) : undefined;
+  if (!session || session.expiresAt <= Date.now()) {
+    if (key) sessions.delete(key);
+    res.setHeader('Set-Cookie', sessionCookie('', 0));
+    return res.status(401).json({ error: 'ログインが必要です' });
+  }
+  res.json({ user: { username: session.user.username, role: session.user.role } });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!isAllowedOrigin(req)) {
+    return res.status(403).json({ error: 'ログアウト要求の送信元が不正です' });
+  }
+  const token = parseSessionCookie(req.headers.cookie);
+  if (token) {
+    const key = getSessionKey(token);
+    if (key) sessions.delete(key);
+  }
+  res.setHeader('Set-Cookie', sessionCookie('', 0));
+  res.status(204).end();
+});
+
+app.use('/api', (req: AuthenticatedRequest, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  if (!isAllowedOrigin(req)) {
+    return res.status(403).json({ error: '要求の送信元が不正です' });
+  }
+
+  const token = parseSessionCookie(req.headers.cookie);
+  const key = getSessionKey(token) || '';
+  const session = key ? sessions.get(key) : undefined;
+  if (!session || session.expiresAt <= Date.now()) {
+    if (key) sessions.delete(key);
+    return res.status(401).json({ error: 'ログインが必要です' });
+  }
+
+  req.authUser = session.user;
+  if (session.user.role === 'admin') return next();
+
+  const pathName = req.path;
+  const canReadRoute =
+    (req.method === 'GET' && /^\/documents(?:\/[^/]+(?:\/related)?)?$/.test(pathName)) ||
+    (req.method === 'POST' && /^\/(?:rag-search|ai-chat)$/.test(pathName));
+  if (!canReadRoute) {
+    return res.status(403).json({ error: 'この操作を行う権限がありません' });
+  }
+  next();
+});
+
 // 1. Server status & Local AI diagnostics
 app.get('/api/status', async (req, res) => {
   await ensureLocalOllamaRunning();
@@ -1112,12 +1388,13 @@ app.delete('/api/backup/:id', (req, res) => {
   }
 });
 
-// 2. Document listing (all documents accessible)
+// 2. Document listing (only documents in the current account's scope)
 app.get('/api/documents', (req, res) => {
   const category = (req.query.category as string) || 'all';
   const query = (req.query.q as string) || '';
+  const user = (req as AuthenticatedRequest).authUser!;
 
-  let filtered = [...schoolDocuments];
+  let filtered = schoolDocuments.filter((doc) => canReadDocument(user, doc));
 
   // Category filter
   if (category !== 'all') {
@@ -1142,9 +1419,7 @@ app.get('/api/documents', (req, res) => {
 // 3. Document details by ID
 app.get('/api/documents/:id', (req, res) => {
   const doc = schoolDocuments.find(d => d.id === req.params.id);
-  if (!doc) {
-    return res.status(404).json({ error: '書類が見つかりません' });
-  }
+  if (!requireDocumentAccess(req, res, doc)) return;
   res.json(doc);
 });
 
@@ -1551,11 +1826,10 @@ app.delete('/api/documents/:id/permanent', (req, res) => {
 // 4e. Related documents search for a specific document
 app.get('/api/documents/:id/related', (req, res) => {
   const target = schoolDocuments.find(d => d.id === req.params.id);
-  if (!target) {
-    return res.status(404).json({ error: '書類が見つかりません' });
-  }
+  if (!requireDocumentAccess(req, res, target)) return;
 
-  const candidates = schoolDocuments.filter(d => d.id !== target.id);
+  const user = (req as AuthenticatedRequest).authUser!;
+  const candidates = schoolDocuments.filter(d => d.id !== target.id && canReadDocument(user, d));
 
   const related = candidates.map(doc => {
     const sharedKeywords = doc.keywords.filter(k => target.keywords.includes(k));
@@ -1583,9 +1857,7 @@ app.get('/api/documents/:id/related', (req, res) => {
 // 4f. On-demand AI summarization via local Ollama (Gemma 4 12B); external Gemini calls are blocked
 app.post('/api/documents/:id/summarize', async (req, res) => {
   const doc = schoolDocuments.find(d => d.id === req.params.id);
-  if (!doc) {
-    return res.status(404).json({ error: '書類が見つかりません' });
-  }
+  if (!requireDocumentAccess(req, res, doc)) return;
 
   try {
     const result = await callOllamaChat({
@@ -1784,7 +2056,8 @@ app.post('/api/rag-search', (req, res) => {
     return res.json({ results: [] });
   }
 
-  let candidates = [...schoolDocuments];
+  const user = (req as AuthenticatedRequest).authUser!;
+  let candidates = schoolDocuments.filter((doc) => canReadDocument(user, doc));
 
   if (category && category !== 'all') {
     candidates = candidates.filter(d => d.category === category);
@@ -1851,14 +2124,14 @@ app.post('/api/ai-chat', async (req, res) => {
   }
 
   // 1. Retrieve relevant documents context
-  const relevantDocs = [...schoolDocuments];
+  const user = (req as AuthenticatedRequest).authUser!;
+  const relevantDocs = schoolDocuments.filter((doc) => canReadDocument(user, doc));
 
   let activeDocs: SchoolDoc[] = [];
   if (targetDocId) {
     const specific = relevantDocs.find(d => d.id === targetDocId);
-    if (specific) {
-      activeDocs = [specific];
-    }
+    if (!specific) return res.status(404).json({ error: '書類が見つかりません' });
+    activeDocs = [specific];
   }
 
   const lowerPrompt = prompt.toLowerCase();
@@ -1951,7 +2224,7 @@ ${relevantExcerpt}${deadlineNote}
 【確認・引継ぎポイント】
 ・担当部署: ${targetDoc.department}（仮名化保護件数: ${targetDoc.piiCount}件）
 ・詳細は「仮名化表示」または「根拠条項スニペット」タブで原文箇所をご確認いただけます。`;
-  } else if (schoolDocuments.length === 0) {
+  } else if (relevantDocs.length === 0) {
     localAnswer = `【登録書類がありません】
 
 現在、校内書庫に書類が1件も登録されていません。

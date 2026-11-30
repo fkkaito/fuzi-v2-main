@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, UploadCloud, Bot } from 'lucide-react';
+import { Menu, UploadCloud, Bot, LogOut } from 'lucide-react';
 import { NavTab } from './Sidebar';
 
 interface TopHeaderProps {
@@ -9,6 +9,9 @@ interface TopHeaderProps {
   onToggleChat: () => void;
   isChatOpen: boolean;
   isStandaloneMode: boolean;
+  canManage: boolean;
+  username: string;
+  onLogout: () => void;
 }
 
 const PAGE_LABELS: Record<NavTab, string> = {
@@ -27,6 +30,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleChat,
   isChatOpen,
   isStandaloneMode,
+  canManage,
+  username,
+  onLogout,
 }) => {
   return (
     <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-xs border-b border-slate-200 shrink-0">
@@ -70,13 +76,24 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <span>AIアシスタント</span>
           </button>
 
+          {canManage && (
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <UploadCloud className="w-4 h-4" />
+              <span>新規書類取込</span>
+            </button>
+          )}
+          <span className="hidden md:inline max-w-32 truncate text-xs text-slate-500">{username}</span>
           <button
             type="button"
-            onClick={onOpenUpload}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            onClick={onLogout}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
           >
-            <UploadCloud className="w-4 h-4" />
-            <span>新規書類取込</span>
+            <LogOut className="h-4 w-4" />
+            <span className="hidden sm:inline">ログアウト</span>
           </button>
         </div>
       </div>

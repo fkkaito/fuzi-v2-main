@@ -36,6 +36,7 @@ interface DocumentViewerModalProps {
   onSwitchDocument?: (docId: string) => void;
   onDocumentUpdated?: (updatedDoc: SchoolDoc) => void;
   onDelete?: (doc: SchoolDoc) => void;
+  canManage: boolean;
 }
 
 interface DiffLine {
@@ -88,6 +89,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   onSwitchDocument,
   onDocumentUpdated,
   onDelete,
+  canManage,
 }) => {
   const [viewMode, setViewMode] = useState<
     'masked' | 'original' | 'pii' | 'evidence' | 'qa' | 'related' | 'history'
@@ -374,6 +376,11 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             <h2 className="text-lg font-bold text-slate-900 leading-snug">
               {document.title}
             </h2>
+            {canManage && (
+              <span className="mt-1 block select-all font-mono text-[10px] text-slate-400">
+                ID: {document.id}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -390,7 +397,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 <span>AIアシスタントで対話</span>
               </button>
             )}
-            {onDelete && (
+            {canManage && onDelete && (
               <button
                 type="button"
                 onClick={() => {
@@ -605,6 +612,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   id="viewer-received-from"
                   type="text"
                   value={receivedFromInput}
+                  readOnly={!canManage}
                   onChange={(e) => setReceivedFromInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -615,14 +623,14 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   placeholder="例: 教頭先生 / 教育委員会 / PTA本部..."
                   className="flex-1 h-8 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/15"
                 />
-                <button
+                {canManage && <button
                   type="button"
                   onClick={handleSaveReceivedFrom}
                   disabled={isSavingMetadata}
                   className="h-8 px-3 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   保存
-                </button>
+                </button>}
               </div>
             </div>
           </div>
@@ -645,7 +653,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                       <strong className={dl.urgency === '緊急' ? 'text-rose-700' : 'text-slate-900'}>
                         {dl.dateText}
                       </strong>
-                      <button
+                      {canManage && <button
                         type="button"
                         onClick={() => handleRemoveDeadlineItem(idx)}
                         disabled={isSavingMetadata}
@@ -653,7 +661,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                         aria-label={`${dl.label}を削除`}
                       >
                         ×
-                      </button>
+                      </button>}
                     </span>
                   ))
                 ) : (
@@ -674,7 +682,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             </div>
 
             {/* Inline Deadline Setter */}
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            {canManage && <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
                 期限を設定:
               </span>
@@ -718,7 +726,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 <Plus className="w-3.5 h-3.5" />
                 <span>期限を追加</span>
               </button>
-            </div>
+            </div>}
 
             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
               {(document.keywords || []).map((kw, i) => (
@@ -744,7 +752,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <button
+                  {canManage && <button
                     type="button"
                     onClick={handleRegenerateSummary}
                     disabled={isSummarizing}
@@ -752,7 +760,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   >
                     <RefreshCw className={`w-3 h-3 ${isSummarizing ? 'animate-spin' : ''}`} />
                     <span>{isSummarizing ? '要約生成中...' : 'AI要約を再生成'}</span>
-                  </button>
+                  </button>}
                 </div>
 
                 <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
@@ -955,17 +963,17 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   </p>
                 </div>
 
-                <button
+                {canManage && <button
                   type="button"
                   onClick={() => setIsEditingRevision(!isEditingRevision)}
                   className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   <span>{isEditingRevision ? '改訂入力を閉じる' : '新しい版として改訂'}</span>
-                </button>
+                </button>}
               </div>
 
-              {isEditingRevision && (
+              {canManage && isEditingRevision && (
                 <div className="bg-white border border-indigo-200 rounded-xl p-4 space-y-3">
                   <div className="text-xs font-semibold text-slate-900">
                     第{document.version + 1}版として内容を改訂保存（自動で仮名化・差分記録されます）

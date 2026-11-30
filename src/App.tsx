@@ -10,6 +10,8 @@ import {
   RotateCcw,
   CheckCircle2,
   X,
+  LogOut,
+  LockKeyhole,
 } from 'lucide-react';
 import { Sidebar, NavTab } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
@@ -35,6 +37,13 @@ import {
 } from './types';
 
 export default function App() {
+  const [authUser, setAuthUser] = useState<{ username: string; role: 'admin' | 'staff' } | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
   // Navigation & Mode states
   const [currentTab, setCurrentTab] = useState<NavTab>('documents');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
@@ -88,33 +97,11 @@ export default function App() {
   const [isRunningBackup, setIsRunningBackup] = useState<boolean>(false);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
 
-  const LOCAL_STORAGE_BACKUP_KEY = 'school_ai_local_backup_snapshot';
-
-  const syncBrowserLocalStorageSnapshot = (docs: SchoolDoc[], timestamp: string) => {
+  const clearLegacyBrowserSnapshot = () => {
     try {
-      const safeSnapshot = {
-        savedAt: timestamp,
-        documentCount: docs.length,
-        documents: docs.map((d) => ({
-          id: d.id,
-          title: d.title,
-          category: d.category,
-          securityLevel: d.securityLevel,
-          department: d.department,
-          receivedFrom: d.receivedFrom,
-          authorMasked: d.authorMasked,
-          date: d.date,
-          fiscalYear: d.fiscalYear,
-          maskedText: d.maskedText,
-          summary: d.summary,
-          keywords: d.keywords,
-          piiCount: d.piiCount,
-          evidenceSnippets: d.evidenceSnippets,
-        })),
-      };
-      window.localStorage.setItem(LOCAL_STORAGE_BACKUP_KEY, JSON.stringify(safeSnapshot));
+      window.localStorage.removeItem('school_ai_local_backup_snapshot');
     } catch (err) {
-      console.warn('Browser localStorage backup sync skipped:', err);
+      console.warn('Could not clear the legacy browser document snapshot:', err);
     }
   };
 
@@ -134,6 +121,7 @@ export default function App() {
   };
 
   const fetchDeletedDocuments = async () => {
+    if (authUser?.role !== 'admin') return;
     try {
       const res = await fetch('/api/deleted-documents');
       if (!res.ok) return;
@@ -145,6 +133,7 @@ export default function App() {
   };
 
   const fetchServerStatus = async () => {
+    if (authUser?.role !== 'admin') return;
     setIsRefreshingStatus(true);
     try {
       const res = await fetch('/api/status');
@@ -162,6 +151,7 @@ export default function App() {
   };
 
   const fetchBackupStatus = async () => {
+    if (authUser?.role !== 'admin') return;
     try {
       const res = await fetch('/api/backup/status');
       if (res.ok) {
@@ -183,27 +173,11 @@ export default function App() {
         throw new Error(data.error || 'バックアップに失敗しました');
       }
       setBackupStatus(data.status);
-      const savedTime = data.record?.createdAt || new Date().toISOString();
-      syncBrowserLocalStorageSnapshot(documents, savedTime);
       setBackupFeedback(
         `校内ローカルストレージおよび端末領域へバックアップを保存しました（${data.record.documentCount}件）`
       );
-    } catch {
-      const nowIso = new Date().toISOString();
-      syncBrowserLocalStorageSnapshot(documents, nowIso);
-      setBackupStatus((prev) => ({
-        autoBackupEnabled: prev?.autoBackupEnabled ?? true,
-        intervalMinutes: prev?.intervalMinutes ?? 60,
-        lastBackupAt: nowIso,
-        nextBackupAt: prev?.autoBackupEnabled
-          ? new Date(Date.now() + (prev?.intervalMinutes ?? 60) * 60 * 1000).toISOString()
-          : null,
-        storagePath: 'ブラウザLocalStorage (オフラインモード)',
-        backupCount: (prev?.backupCount ?? 0) + 1,
-        totalSizeBytes: prev?.totalSizeBytes ?? 0,
-        recentBackups: prev?.recentBackups ?? [],
-      }));
-      setBackupFeedback('端末ローカルストレージへバックアップを保存しました（オフライン保護）');
+    } catch (err) {
+      setBackupFeedback(`バックアップに失敗しました: ${err instanceof Error ? err.message : '不明なエラー'}`);
     } finally {
       setIsRunningBackup(false);
     }
@@ -248,10 +222,92 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetchDocuments();
-    fetchDeletedDocuments();
-    fetchServerStatus();
+    clearLegacyBrowserSnapshot();
+    fetch('/api/auth/session')
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json();
+        setAuthUser(data.user);
+      })
+      .catch((err) => console.error('Failed to restore login session:', err))
+      .finally(() => setIsAuthLoading(false));
   }, []);
+
+  const handleLogin = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setLoginError(null);
+    setIsLoggingIn(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: loginUsername, password: loginPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'ログインに失敗しました');
+      setAuthUser(data.user);
+      setLoginPassword('');
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'ログインに失敗しました');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      const res = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      setActionNotice(`ログアウトに失敗しました。接続を確認して再試行してください: ${err instanceof Error ? err.message : '不明なエラー'}`);
+      return;
+    }
+    setAuthUser(null);
+    setLoginUsername('');
+    setDocuments([]);
+    setDeletedDocuments([]);
+    setSelectedDocForView(null);
+    setTargetDocForChat(null);
+    setInitialChatRequest(null);
+    setCurrentTab('documents');
+    setIsViewerOpen(false);
+    setHighlightSection(undefined);
+    setIsChatOpen(false);
+    setIsUploadOpen(false);
+    setIsDiagnosticsOpen(false);
+    setServerStatus(null);
+    setBackupStatus(null);
+    setShowTrashCorner(false);
+    setBackupFeedback(null);
+    setActionNotice(null);
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setSelectedSecurity('all');
+    setSelectedImportance('all');
+    clearLegacyBrowserSnapshot();
+  };
+
+  useEffect(() => {
+    if (!authUser) return;
+    fetchDocuments();
+    if (authUser.role === 'admin') {
+      fetchDeletedDocuments();
+      fetchServerStatus();
+    }
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch('/api/auth/session');
+        if (res.status === 401) await handleLogout();
+      } catch (err) {
+        console.error('Failed to validate login session:', err);
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [authUser]);
 
   useEffect(() => {
     try {
@@ -272,21 +328,14 @@ export default function App() {
   }, [isDiagnosticsOpen]);
 
   useEffect(() => {
-    if (!backupStatus?.autoBackupEnabled) return;
+    if (authUser?.role !== 'admin' || !backupStatus?.autoBackupEnabled) return;
     const intervalMs = Math.max(1, backupStatus.intervalMinutes) * 60 * 1000;
     const timer = window.setInterval(() => {
-      syncBrowserLocalStorageSnapshot(documents, new Date().toISOString());
       fetchBackupStatus();
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [backupStatus?.autoBackupEnabled, backupStatus?.intervalMinutes, documents]);
-
-  useEffect(() => {
-    if (documents.length > 0 && backupStatus?.lastBackupAt) {
-      syncBrowserLocalStorageSnapshot(documents, backupStatus.lastBackupAt);
-    }
-  }, [documents.length, backupStatus?.lastBackupAt]);
+  }, [authUser, backupStatus?.autoBackupEnabled, backupStatus?.intervalMinutes]);
 
   const handleOpenDocEvidence = async (docId: string, section?: string) => {
     try {
@@ -335,7 +384,6 @@ export default function App() {
         isUpdate || exists
           ? prev.map((d) => (d.id === newDoc.id ? newDoc : d))
           : [newDoc, ...prev];
-      syncBrowserLocalStorageSnapshot(updatedList, new Date().toISOString());
       return updatedList;
     });
     if (nextBackupStatus) {
@@ -354,7 +402,6 @@ export default function App() {
   const handleDocumentUpdated = (updatedDoc: SchoolDoc) => {
     setDocuments((prev) => {
       const nextList = prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d));
-      syncBrowserLocalStorageSnapshot(nextList, new Date().toISOString());
       return nextList;
     });
     setSelectedDocForView(updatedDoc);
@@ -374,7 +421,6 @@ export default function App() {
 
       setDocuments((prev) => {
         const nextList = prev.filter((d) => d.id !== doc.id);
-        syncBrowserLocalStorageSnapshot(nextList, new Date().toISOString());
         return nextList;
       });
       if (data.deletedDocument) {
@@ -410,7 +456,6 @@ export default function App() {
       if (data.document) {
         setDocuments((prev) => {
           const nextList = [data.document, ...prev.filter((d) => d.id !== doc.id)];
-          syncBrowserLocalStorageSnapshot(nextList, new Date().toISOString());
           return nextList;
         });
       } else {
@@ -513,6 +558,66 @@ export default function App() {
   ];
 
   const urgentCount = documents.filter((d) => d.importance === '緊急・重要').length;
+  const canManage = authUser?.role === 'admin';
+
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
+        ログイン状態を確認しています…
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
+        <form onSubmit={handleLogin} className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+            <LockKeyhole className="h-6 w-6" />
+          </div>
+          <h1 className="text-center text-xl font-bold text-slate-900">教職員ログイン</h1>
+          <p className="mt-2 text-center text-sm text-slate-500">
+            登録されたアカウントでログインしてください。
+          </p>
+          <label className="mt-6 block text-sm font-medium text-slate-700" htmlFor="login-username">
+            アカウント名
+          </label>
+          <input
+            id="login-username"
+            autoComplete="username"
+            required
+            value={loginUsername}
+            onChange={(event) => setLoginUsername(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+          />
+          <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="login-password">
+            パスワード
+          </label>
+          <input
+            id="login-password"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={loginPassword}
+            onChange={(event) => setLoginPassword(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+          />
+          {loginError && (
+            <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">
+              {loginError}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={isLoggingIn}
+            className="mt-6 w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isLoggingIn ? '確認中…' : 'ログイン'}
+          </button>
+        </form>
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex text-slate-900">
@@ -527,6 +632,7 @@ export default function App() {
         onCloseMobile={() => setIsMobileMenuOpen(false)}
         showTrashCorner={showTrashCorner}
         deletedCount={deletedDocuments.length}
+        canManage={canManage}
       />
 
       {/* Right Workspace Column */}
@@ -538,6 +644,9 @@ export default function App() {
           onToggleChat={() => setIsChatOpen(!isChatOpen)}
           isChatOpen={isChatOpen}
           isStandaloneMode={isStandaloneMode}
+          canManage={canManage}
+          username={authUser.username}
+          onLogout={handleLogout}
         />
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -864,7 +973,7 @@ export default function App() {
           )}
 
           {/* TAB 3: DOCUMENT UPLOAD & CAMERA OCR */}
-          {currentTab === 'upload' && (
+          {canManage && currentTab === 'upload' && (
             <div className="space-y-6">
               <div>
                 <h1 className="text-xl font-bold text-slate-900 tracking-tight">
@@ -928,7 +1037,7 @@ export default function App() {
           )}
 
           {/* TAB 4: PII MASKING LAB */}
-          {currentTab === 'pii' && (
+          {canManage && currentTab === 'pii' && (
             <PIIMaskingLab
               onPiiBackedUp={(nextStatus) => {
                 if (nextStatus) setBackupStatus(nextStatus);
@@ -937,7 +1046,7 @@ export default function App() {
           )}
 
           {/* TAB 5: TRASH CORNER (UNLOCKED VIA SETTINGS) */}
-          {currentTab === 'trash' && (
+          {canManage && currentTab === 'trash' && (
             <TrashCornerView
               deletedDocuments={deletedDocuments}
               onRestore={handleRestoreDocument}
@@ -965,16 +1074,17 @@ export default function App() {
         onSwitchDocument={handleSwitchDocument}
         onDocumentUpdated={handleDocumentUpdated}
         onDelete={handleDeleteDocument}
+        canManage={canManage}
       />
 
       <DocumentUploadModal
-        isOpen={isUploadOpen}
+        isOpen={canManage && isUploadOpen}
         onClose={() => setIsUploadOpen(false)}
         onDocumentAdded={handleDocumentAdded}
       />
 
       <SystemDiagnosticsModal
-        isOpen={isDiagnosticsOpen}
+        isOpen={canManage && isDiagnosticsOpen}
         onClose={() => setIsDiagnosticsOpen(false)}
         statusInfo={serverStatus}
         isStandaloneMode={isStandaloneMode}
